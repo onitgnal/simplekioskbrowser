@@ -100,6 +100,22 @@
             android:text="@string/back_label"
             android:textColor="#FFFFFF" />
 
+        <CheckBox
+            android:id="@+id/diagnostics_checkbox"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/diagnostics_label"
+            android:textColor="#FFFFFF" />
+
+        <TextView
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="28dip"
+            android:layout_marginTop="2dip"
+            android:text="@string/diagnostics_note"
+            android:textColor="#BBBBBB"
+            android:textSize="12sp" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

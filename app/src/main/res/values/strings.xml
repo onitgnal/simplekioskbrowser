@@ -22,6 +22,8 @@
     <string name="wake_label">Hold a screen wake lock</string>
     <string name="boot_label">Start again after boot</string>
     <string name="back_label">Allow back-button page history</string>
+    <string name="diagnostics_label">Show diagnostic log overlay</string>
+    <string name="diagnostics_note">Only enable this while debugging older devices. It shows browser console messages on top of the dashboard.</string>
     <string name="settings_note">This app keeps the screen awake, reloads the page, and stays simple enough for a 1.x-era device. The built-in WebView is still extremely old, so modern Grafana dashboards may need a local HTTP proxy, a screenshot endpoint, or a simplified dashboard theme.</string>
     <string name="save_button">Save</string>
     <string name="cancel_button">Cancel</string>

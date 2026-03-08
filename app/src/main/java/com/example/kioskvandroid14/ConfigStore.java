@@ -2,12 +2,14 @@ package com.example.kioskvandroid14;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 
 import java.util.Locale;
 
 final class ConfigStore {
     static final int DEFAULT_REFRESH_SECONDS = 60;
-    static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; U; Linux i686; en-US) AppleWebKit/533.1 (KHTML, like Gecko) Version/5.0 Safari/533.1";
+    static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.0.0 Safari/537.36";
+    static final String LEGACY_GRAFANA_REFRESH = "5s";
 
     private static final String PREFS_NAME = "kiosk_config";
     private static final String KEY_URL = "url";
@@ -17,6 +19,7 @@ final class ConfigStore {
     private static final String KEY_WAKE = "wake_lock";
     private static final String KEY_BOOT = "start_on_boot";
     private static final String KEY_BACK = "allow_back_navigation";
+    private static final String KEY_DIAGNOSTICS = "diagnostics";
 
     private ConfigStore() {
     }
@@ -31,6 +34,7 @@ final class ConfigStore {
         config.keepAwake = prefs.getBoolean(KEY_WAKE, true);
         config.startOnBoot = prefs.getBoolean(KEY_BOOT, false);
         config.allowBackNavigation = prefs.getBoolean(KEY_BACK, false);
+        config.diagnosticsEnabled = prefs.getBoolean(KEY_DIAGNOSTICS, false);
         return config;
     }
 
@@ -43,6 +47,7 @@ final class ConfigStore {
         editor.putBoolean(KEY_WAKE, config.keepAwake);
         editor.putBoolean(KEY_BOOT, config.startOnBoot);
         editor.putBoolean(KEY_BACK, config.allowBackNavigation);
+        editor.putBoolean(KEY_DIAGNOSTICS, config.diagnosticsEnabled);
         editor.commit();
     }
 
@@ -64,6 +69,36 @@ final class ConfigStore {
         return "http://" + trimmed;
     }
 
+    static String prepareLaunchUrl(Config config, int sdkInt) {
+        if (config == null) {
+            return "";
+        }
+
+        String normalizedUrl = config.getNormalizedUrl();
+        if (sdkInt > 19 || normalizedUrl.length() == 0 || !looksLikeGrafanaUrl(normalizedUrl) || hasRefreshParameter(normalizedUrl)) {
+            return normalizedUrl;
+        }
+
+        Uri uri = Uri.parse(normalizedUrl);
+        return uri.buildUpon()
+                .appendQueryParameter("refresh", LEGACY_GRAFANA_REFRESH)
+                .build()
+                .toString();
+    }
+
+    private static boolean looksLikeGrafanaUrl(String url) {
+        String lower = url.toLowerCase(Locale.US);
+        return lower.indexOf("grafana") >= 0
+                || lower.indexOf("/d/") >= 0
+                || lower.indexOf("/dashboard/") >= 0
+                || lower.indexOf("/public-dashboards/") >= 0;
+    }
+
+    private static boolean hasRefreshParameter(String url) {
+        String lower = url.toLowerCase(Locale.US);
+        return lower.indexOf("?refresh=") >= 0 || lower.indexOf("&refresh=") >= 0;
+    }
+
     private static int sanitizeRefresh(int value) {
         if (value < 0) {
             return 0;
@@ -82,6 +117,7 @@ final class ConfigStore {
         boolean keepAwake = true;
         boolean startOnBoot = false;
         boolean allowBackNavigation = false;
+        boolean diagnosticsEnabled = false;
 
         boolean hasUrl() {
             return getNormalizedUrl().length() > 0;
@@ -102,7 +138,8 @@ final class ConfigStore {
                     && desktopUserAgent == other.desktopUserAgent
                     && keepAwake == other.keepAwake
                     && startOnBoot == other.startOnBoot
-                    && allowBackNavigation == other.allowBackNavigation;
+                    && allowBackNavigation == other.allowBackNavigation
+                    && diagnosticsEnabled == other.diagnosticsEnabled;
         }
     }
 }

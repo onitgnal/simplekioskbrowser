@@ -16,6 +16,7 @@ public class SettingsActivity extends Activity {
     private CheckBox wakeCheckbox;
     private CheckBox bootCheckbox;
     private CheckBox backCheckbox;
+    private CheckBox diagnosticsCheckbox;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -29,6 +30,7 @@ public class SettingsActivity extends Activity {
         wakeCheckbox = findViewById(R.id.wake_checkbox);
         bootCheckbox = findViewById(R.id.boot_checkbox);
         backCheckbox = findViewById(R.id.back_checkbox);
+        diagnosticsCheckbox = findViewById(R.id.diagnostics_checkbox);
 
         bindButtons();
         populateFields();
@@ -62,6 +64,7 @@ public class SettingsActivity extends Activity {
         wakeCheckbox.setChecked(config.keepAwake);
         bootCheckbox.setChecked(config.startOnBoot);
         backCheckbox.setChecked(config.allowBackNavigation);
+        diagnosticsCheckbox.setChecked(config.diagnosticsEnabled);
     }
 
     private void saveAndFinish() {
@@ -73,6 +76,7 @@ public class SettingsActivity extends Activity {
         config.keepAwake = wakeCheckbox.isChecked();
         config.startOnBoot = bootCheckbox.isChecked();
         config.allowBackNavigation = backCheckbox.isChecked();
+        config.diagnosticsEnabled = diagnosticsCheckbox.isChecked();
 
         ConfigStore.save(this, config);
         Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();

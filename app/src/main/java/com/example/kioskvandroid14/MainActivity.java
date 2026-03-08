@@ -21,12 +21,13 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
-    private static final long LEGACY_RENDER_PULSE_MS = 1000L;
+    private static final long LEGACY_DIAGNOSTIC_INTERVAL_MS = 10000L;
     private static final int MENU_SETTINGS = Menu.FIRST;
     private static final int MENU_RELOAD = Menu.FIRST + 1;
     private static final int MENU_HOME = Menu.FIRST + 2;
     private static final int MENU_CLEAR_CACHE = Menu.FIRST + 3;
     private static final int MENU_EXIT = Menu.FIRST + 4;
+    private static final int MAX_DEBUG_LINES = 8;
 
     private final Handler handler = new Handler();
     private final Runnable hideStatusRunnable = new Runnable() {
@@ -52,26 +53,29 @@ public class MainActivity extends Activity {
             webView.reload();
         }
     };
-    private final Runnable legacyRenderPulseRunnable = new Runnable() {
+    private final Runnable legacyDiagnosticRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!shouldUseLegacyCompatibilityMode() || webView == null) {
+            if (!shouldRunLegacyDiagnostics()) {
                 return;
             }
 
-            pulseLegacyWebView();
-            handler.postDelayed(this, LEGACY_RENDER_PULSE_MS);
+            injectLegacyProbeScript();
+            handler.postDelayed(this, LEGACY_DIAGNOSTIC_INTERVAL_MS);
         }
     };
 
     private WebView webView;
     private ProgressBar progressBar;
     private TextView statusText;
+    private TextView debugText;
     private View emptyState;
     private ConfigStore.Config config;
     private PowerManager.WakeLock wakeLock;
     private String defaultUserAgent;
     private String lastHomeUrl = "";
+    private final String[] debugLines = new String[MAX_DEBUG_LINES];
+    private int debugLineCount;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -84,6 +88,7 @@ public class MainActivity extends Activity {
         bindViews();
         initializeBrowser();
         bindButtons();
+        renderDebugOverlay();
     }
 
     @Override
@@ -98,7 +103,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         cancelAutoReload();
-        cancelLegacyRenderPulse();
+        cancelLegacyDiagnostics();
         pauseWebViewRuntime();
         releaseWakeLock();
     }
@@ -107,7 +112,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         releaseWakeLock();
         cancelAutoReload();
-        cancelLegacyRenderPulse();
+        cancelLegacyDiagnostics();
         if (webView != null) {
             webView.stopLoading();
             webView.destroy();
@@ -173,7 +178,6 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             resumeWebViewRuntime();
-            scheduleLegacyRenderPulse();
         }
     }
 
@@ -181,6 +185,7 @@ public class MainActivity extends Activity {
         webView = findViewById(R.id.web_view);
         progressBar = findViewById(R.id.progress_bar);
         statusText = findViewById(R.id.status_text);
+        debugText = findViewById(R.id.debug_text);
         emptyState = findViewById(R.id.empty_state);
     }
 
@@ -224,10 +229,16 @@ public class MainActivity extends Activity {
     }
 
     private void initializeBrowser() {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                && Compat.getSdkInt() >= 19) {
+            Compat.enableWebContentsDebuggingIfSupported(true);
+        }
+
         WebSettings settings = webView.getSettings();
         defaultUserAgent = Compat.getString(settings, "getUserAgentString");
         webView.setBackgroundColor(0xFF000000);
         applyBrowserPreferences(ConfigStore.load(this));
+        Compat.setDefaultLayerIfSupported(webView);
 
         webView.setWebViewClient(new BrowserClient());
         webView.setWebChromeClient(new BrowserChromeClient());
@@ -239,23 +250,27 @@ public class MainActivity extends Activity {
 
         config = latestConfig;
         applyBrowserPreferences(config);
+        Compat.setDefaultLayerIfSupported(webView);
         updateEmptyState();
 
         if (config.hasUrl()) {
-            if (shouldReload || !config.getNormalizedUrl().equals(lastHomeUrl)) {
+            String preparedUrl = getPreparedHomeUrl();
+            if (shouldReload || !preparedUrl.equals(lastHomeUrl)) {
                 webView.clearCache(true);
                 loadConfiguredUrl(true);
             } else {
                 resumeWebViewRuntime();
-                scheduleLegacyRenderPulse();
+                scheduleLegacyDiagnostics();
                 scheduleAutoReload(config.refreshSeconds);
             }
+            renderDebugOverlay();
         } else {
             cancelAutoReload();
-            cancelLegacyRenderPulse();
+            cancelLegacyDiagnostics();
             lastHomeUrl = "";
             webView.loadUrl("about:blank");
             showStatus(getString(R.string.status_needs_setup), true);
+            renderDebugOverlay();
         }
     }
 
@@ -288,7 +303,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        String homeUrl = config.getNormalizedUrl();
+        String homeUrl = getPreparedHomeUrl();
         if (!forceHome && homeUrl.equals(webView.getUrl())) {
             webView.reload();
             return;
@@ -300,8 +315,11 @@ public class MainActivity extends Activity {
         showStatus(getString(R.string.status_loading), false);
         emptyState.setVisibility(View.GONE);
         resumeWebViewRuntime();
-        cancelLegacyRenderPulse();
         webView.loadUrl(homeUrl);
+    }
+
+    private String getPreparedHomeUrl() {
+        return ConfigStore.prepareLaunchUrl(config, Compat.getSdkInt());
     }
 
     private void updateEmptyState() {
@@ -319,6 +337,139 @@ public class MainActivity extends Activity {
         if (autoHide) {
             handler.postDelayed(hideStatusRunnable, 3500);
         }
+    }
+
+    private boolean shouldRunLegacyDiagnostics() {
+        return config != null
+                && config.diagnosticsEnabled
+                && Compat.getSdkInt() <= 19
+                && webView != null
+                && webView.getUrl() != null && webView.getUrl().length() > 0
+                && !"about:blank".equals(webView.getUrl());
+    }
+
+    private void scheduleLegacyDiagnostics() {
+        cancelLegacyDiagnostics();
+        if (!shouldRunLegacyDiagnostics()) {
+            return;
+        }
+        handler.postDelayed(legacyDiagnosticRunnable, LEGACY_DIAGNOSTIC_INTERVAL_MS);
+    }
+
+    private void cancelLegacyDiagnostics() {
+        handler.removeCallbacks(legacyDiagnosticRunnable);
+    }
+
+    private void appendDebugLine(String line) {
+        if (line == null) {
+            return;
+        }
+
+        String trimmed = line.trim();
+        if (trimmed.length() == 0) {
+            return;
+        }
+
+        if (debugLineCount < MAX_DEBUG_LINES) {
+            debugLines[debugLineCount] = trimmed;
+            debugLineCount++;
+        } else {
+            for (int i = 1; i < MAX_DEBUG_LINES; i++) {
+                debugLines[i - 1] = debugLines[i];
+            }
+            debugLines[MAX_DEBUG_LINES - 1] = trimmed;
+        }
+
+        renderDebugOverlay();
+    }
+
+    private void renderDebugOverlay() {
+        if (config == null || !config.diagnosticsEnabled) {
+            debugText.setVisibility(View.GONE);
+            return;
+        }
+
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < debugLineCount; i++) {
+            if (debugLines[i] == null) {
+                continue;
+            }
+            if (builder.length() > 0) {
+                builder.append('\n');
+            }
+            builder.append(debugLines[i]);
+        }
+
+        if (builder.length() == 0) {
+            builder.append("No console diagnostics yet.");
+        }
+
+        debugText.setText(builder.toString());
+        debugText.setVisibility(View.VISIBLE);
+    }
+
+    private void injectLegacyVisibilityShim() {
+        if (Compat.getSdkInt() > 19 || webView == null || !config.hasUrl() || !config.javascriptEnabled) {
+            return;
+        }
+
+        webView.loadUrl(
+                "javascript:(function(){"
+                        + "try{"
+                        + "if(!window.__kioskVisibilityShim){"
+                        + "window.__kioskVisibilityShim=true;"
+                        + "if(window.Object&&Object.defineProperty){"
+                        + "try{Object.defineProperty(document,'hidden',{get:function(){return false;}});}catch(e){}"
+                        + "try{Object.defineProperty(document,'webkitHidden',{get:function(){return false;}});}catch(e){}"
+                        + "try{Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';}});}catch(e){}"
+                        + "try{Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';}});}catch(e){}"
+                        + "}"
+                        + "document.hidden=false;"
+                        + "document.webkitHidden=false;"
+                        + "document.visibilityState='visible';"
+                        + "document.webkitVisibilityState='visible';"
+                        + "}"
+                        + "if(document.createEvent){"
+                        + "var e=document.createEvent('HTMLEvents');"
+                        + "e.initEvent('visibilitychange',true,false);"
+                        + "document.dispatchEvent(e);"
+                        + "}"
+                        + "if(window.dispatchEvent&&document.createEvent){"
+                        + "var e2=document.createEvent('HTMLEvents');"
+                        + "e2.initEvent('pageshow',true,false);"
+                        + "window.dispatchEvent(e2);"
+                        + "}"
+                        + "if(window.focus){window.focus();}"
+                        + "console.log('KIOSK_VIS hidden=' + document.hidden + ' vis=' + document.visibilityState);"
+                        + "}catch(ex){console.log('KIOSK_VIS_ERR ' + ex);}"
+                        + "})()");
+    }
+
+    private void injectLegacyProbeScript() {
+        if (config == null || !config.diagnosticsEnabled) {
+            return;
+        }
+
+        if (webView == null || webView.getUrl() == null || webView.getUrl().length() == 0 || "about:blank".equals(webView.getUrl())) {
+            return;
+        }
+
+        webView.loadUrl(
+                "javascript:(function(){"
+                        + "try{"
+                        + "if(!window.__kioskErrorHook){"
+                        + "window.__kioskErrorHook=true;"
+                        + "var oldOnError=window.onerror;"
+                        + "window.onerror=function(msg,src,line,col,err){"
+                        + "console.log('KIOSK_JSERR ' + msg + ' @' + src + ':' + line + ':' + col);"
+                        + "if(oldOnError){return oldOnError.apply(this,arguments);}"
+                        + "return false;"
+                        + "};"
+                        + "}"
+                        + "console.log('KIOSK_PROBE ua=' + navigator.userAgent);"
+                        + "console.log('KIOSK_PROBE ws=' + (!!window.WebSocket) + ' es=' + (!!window.EventSource) + ' fetch=' + (!!window.fetch) + ' promise=' + (!!window.Promise) + ' raf=' + (!!window.requestAnimationFrame) + ' hidden=' + document.hidden + ' vis=' + document.visibilityState + ' href=' + location.href);"
+                        + "}catch(ex){console.log('KIOSK_PROBE_ERR ' + ex);}"
+                        + "})()");
     }
 
     private void openSettings() {
@@ -353,65 +504,6 @@ public class MainActivity extends Activity {
 
         Compat.callNoArgs(webView, "onPause");
         webView.pauseTimers();
-    }
-
-    private boolean shouldUseLegacyCompatibilityMode() {
-        return Compat.getSdkInt() <= 19
-                && config != null
-                && config.hasUrl()
-                && config.javascriptEnabled;
-    }
-
-    private void scheduleLegacyRenderPulse() {
-        cancelLegacyRenderPulse();
-        if (!shouldUseLegacyCompatibilityMode()) {
-            return;
-        }
-        handler.postDelayed(legacyRenderPulseRunnable, LEGACY_RENDER_PULSE_MS);
-    }
-
-    private void cancelLegacyRenderPulse() {
-        handler.removeCallbacks(legacyRenderPulseRunnable);
-    }
-
-    private void pulseLegacyWebView() {
-        webView.invalidate();
-        injectLegacyCompatibilityScript();
-    }
-
-    private void injectLegacyCompatibilityScript() {
-        if (webView == null) {
-            return;
-        }
-
-        String url = webView.getUrl();
-        if (url == null || url.length() == 0 || "about:blank".equals(url)) {
-            return;
-        }
-
-        webView.loadUrl(
-                "javascript:(function(){"
-                        + "try{"
-                        + "if(!window.__grafanaKioskCompat){"
-                        + "window.__grafanaKioskCompat={};"
-                        + "if(!window.requestAnimationFrame){"
-                        + "window.requestAnimationFrame=function(cb){return window.setTimeout(function(){cb((new Date()).getTime());},16);};"
-                        + "}"
-                        + "if(!window.cancelAnimationFrame){"
-                        + "window.cancelAnimationFrame=function(id){window.clearTimeout(id);};"
-                        + "}"
-                        + "window.__grafanaKioskCompat.pulse=function(){"
-                        + "if(window.requestAnimationFrame){window.requestAnimationFrame(function(){});}"
-                        + "if(window.dispatchEvent&&document.createEvent){"
-                        + "var e=document.createEvent('HTMLEvents');"
-                        + "e.initEvent('resize',true,false);"
-                        + "window.dispatchEvent(e);"
-                        + "}"
-                        + "};"
-                        + "}"
-                        + "window.__grafanaKioskCompat.pulse();"
-                        + "}catch(e){}"
-                        + "})()");
     }
 
     private void acquireWakeLockIfNeeded() {
@@ -453,7 +545,6 @@ public class MainActivity extends Activity {
             progressBar.setVisibility(View.VISIBLE);
             showStatus(getString(R.string.status_loading), false);
             cancelAutoReload();
-            cancelLegacyRenderPulse();
         }
 
         @Override
@@ -461,8 +552,9 @@ public class MainActivity extends Activity {
             progressBar.setVisibility(View.GONE);
             updateEmptyState();
             resumeWebViewRuntime();
-            injectLegacyCompatibilityScript();
-            scheduleLegacyRenderPulse();
+            injectLegacyVisibilityShim();
+            injectLegacyProbeScript();
+            scheduleLegacyDiagnostics();
             showStatus(getString(R.string.status_ready), true);
             scheduleAutoReload(config != null ? config.refreshSeconds : 0);
         }
@@ -470,7 +562,7 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
             progressBar.setVisibility(View.GONE);
-            cancelLegacyRenderPulse();
+            cancelLegacyDiagnostics();
             int retryDelay = ConfigStore.DEFAULT_REFRESH_SECONDS;
             if (config != null && config.refreshSeconds > 0) {
                 retryDelay = config.refreshSeconds;
@@ -481,6 +573,14 @@ public class MainActivity extends Activity {
     }
 
     private final class BrowserChromeClient extends WebChromeClient {
+        @Override
+        public void onConsoleMessage(String message, int lineNumber, String sourceID) {
+            if (config != null && config.diagnosticsEnabled) {
+                appendDebugLine(message);
+            }
+            super.onConsoleMessage(message, lineNumber, sourceID);
+        }
+
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             progressBar.setProgress(newProgress);
